@@ -3,9 +3,9 @@ import joblib
 import re
 import time
 import os
+import numpy as np
 
-import plotly.express as px
-import plotly.graph_objects as go
+from tensorflow.keras.models import load_model
 
 from Sastrawi.Stemmer.StemmerFactory import StemmerFactory
 from Sastrawi.StopWordRemover.StopWordRemoverFactory import StopWordRemoverFactory
@@ -20,30 +20,26 @@ st.set_page_config(
 )
 
 # =====================================================
-# LOAD MODEL (JOBLIB ONLY)
+# LOAD MODEL
 # =====================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-MODEL_PATH = os.path.join(BASE_DIR, "model.joblib")
+MODEL_PATH = os.path.join(BASE_DIR, "model.keras")
 TFIDF_PATH = os.path.join(BASE_DIR, "tfidf.joblib")
 
 try:
-    model = joblib.load(MODEL_PATH)
+    model = load_model(MODEL_PATH)
     tfidf = joblib.load(TFIDF_PATH)
-
 except Exception as e:
     st.error(f"Gagal load model / TF-IDF:\n{e}")
     st.stop()
 
 # =====================================================
-# NLP SETUP
+# NLP
 # =====================================================
 stopword = StopWordRemoverFactory().create_stop_word_remover()
 stemmer = StemmerFactory().create_stemmer()
 
-# =====================================================
-# PREPROCESSING
-# =====================================================
 def preprocessing(text):
     text = str(text).lower()
     text = re.sub(r'http\S+|www\S+', '', text)
@@ -51,12 +47,6 @@ def preprocessing(text):
     text = re.sub(r'\s+', ' ', text).strip()
 
     text = stopword.remove(text)
-
-    words = text.split()
-    words = [w for w in words if len(w) > 1]
-
-    text = " ".join(words)
-
     text = stemmer.stem(text)
 
     return text
@@ -64,25 +54,15 @@ def preprocessing(text):
 # =====================================================
 # UI
 # =====================================================
-st.title("🎓 Klasifikasi Judul Skripsi")
-st.caption("TF-IDF + Machine Learning (JOBLIB VERSION)")
+st.title("🎓 Klasifikasi Judul Skripsi (KERAS ANN)")
+st.caption("TF-IDF + Artificial Neural Network")
 
 left, right = st.columns([1, 1])
 
 with left:
-    st.subheader("Input Judul Skripsi")
-
-    judul = st.text_area(
-        "Masukkan judul",
-        height=180,
-        placeholder="Contoh: Analisis Sentimen Twitter Menggunakan SVM"
-    )
-
+    judul = st.text_area("Masukkan judul skripsi", height=180)
     btn = st.button("🚀 Prediksi")
 
-# =====================================================
-# PREDIKSI
-# =====================================================
 with right:
     st.subheader("Hasil Prediksi")
 
@@ -90,109 +70,89 @@ with right:
 
         if judul.strip() == "":
             st.warning("Judul tidak boleh kosong")
+            st.stop()
 
-        else:
+        with st.spinner("Memproses..."):
+            time.sleep(1)
 
-            with st.spinner("Memproses..."):
-                time.sleep(1)
+        clean = preprocessing(judul)
 
-            clean = preprocessing(judul)
+        try:
+            X = tfidf.transform([clean]).toarray()
 
-            try:
-                X = tfidf.transform([clean])
-
-                # ================================
-                # HANDLE MODEL
-                # ================================
-                if hasattr(model, "predict_proba"):
-                    prob = model.predict_proba(X)[0]
-
-                    prob_stem = float(prob[0])
-                    prob_nonstem = float(prob[1])
-
-                else:
-                    pred = model.predict(X)
-
-                    # fallback (kalau model ANN / custom)
-                    if hasattr(pred, "shape") and len(pred.shape) > 1:
-                        pred = pred.flatten()
-
-                    if len(pred) == 1:
-                        prob_nonstem = float(pred[0])
-                        prob_stem = 1 - prob_nonstem
-                    else:
-                        prob_stem = float(pred[0])
-                        prob_nonstem = float(pred[1])
-
-            except Exception as e:
-                st.error(f"Error prediksi:\n{e}")
-                st.stop()
+            pred = model.predict(X, verbose=0)[0][0]
 
             # =================================================
             # CLASSIFICATION
             # =================================================
-            if prob_stem >= prob_nonstem:
-                label = "STEM"
-                confidence = prob_stem
-            else:
+            if pred >= 0.5:
                 label = "NON STEM"
-                confidence = prob_nonstem
-
-            # =================================================
-            # OUTPUT
-            # =================================================
-            if label == "STEM":
-                st.success(f"Kategori: {label}")
+                confidence = pred
             else:
-                st.warning(f"Kategori: {label}")
+                label = "STEM"
+                confidence = 1 - pred
 
-            st.info(f"Confidence: {confidence*100:.2f}%")
+        except Exception as e:
+            st.error(f"Error prediksi:\n{e}")
+            st.stop()
 
-            st.markdown("---")
+        # =================================================
+        # OUTPUT
+        # =================================================
+        if label == "STEM":
+            st.success(f"Kategori: {label}")
+        else:
+            st.warning(f"Kategori: {label}")
 
-            # =================================================
-            # METRICS
-            # =================================================
-            c1, c2 = st.columns(2)
+        st.info(f"Confidence: {confidence*100:.2f}%")
 
-            c1.metric("STEM", f"{prob_stem*100:.2f}%")
-            c2.metric("NON STEM", f"{prob_nonstem*100:.2f}%")
+        st.markdown("---")
 
-            # =================================================
-            # PIE CHART
-            # =================================================
-            fig1 = px.pie(
-                names=["STEM", "NON STEM"],
-                values=[prob_stem*100, prob_nonstem*100],
-                hole=0.6
-            )
+        # =================================================
+        # METRIC
+        # =================================================
+        c1, c2 = st.columns(2)
 
-            st.plotly_chart(fig1, use_container_width=True)
+        c1.metric("STEM", f"{(1-pred)*100:.2f}%")
+        c2.metric("NON STEM", f"{pred*100:.2f}%")
 
-            # =================================================
-            # GAUGE
-            # =================================================
-            fig2 = go.Figure(go.Indicator(
-                mode="gauge+number",
-                value=confidence*100,
-                title={"text": "Confidence Score"},
-                gauge={"axis": {"range": [0, 100]}}
-            ))
+        # =================================================
+        # PIE CHART
+        # =================================================
+        import plotly.express as px
 
-            st.plotly_chart(fig2, use_container_width=True)
+        fig = px.pie(
+            names=["STEM", "NON STEM"],
+            values=[(1-pred)*100, pred*100],
+            hole=0.6
+        )
 
-            # =================================================
-            # PREPROCESS RESULT
-            # =================================================
-            st.subheader("Hasil Preprocessing")
-            st.code(clean)
+        st.plotly_chart(fig, use_container_width=True)
 
-            # =================================================
-            # SUMMARY
-            # =================================================
-            st.subheader("Kesimpulan")
+        # =================================================
+        # GAUGE
+        # =================================================
+        import plotly.graph_objects as go
 
-            st.info(
-                f"Judul diklasifikasikan sebagai **{label}** "
-                f"dengan confidence **{confidence*100:.2f}%**"
-            )
+        gauge = go.Figure(go.Indicator(
+            mode="gauge+number",
+            value=confidence * 100,
+            title={"text": "Confidence"},
+            gauge={"axis": {"range": [0, 100]}}
+        ))
+
+        st.plotly_chart(gauge, use_container_width=True)
+
+        # =================================================
+        # PREPROCESS
+        # =================================================
+        st.subheader("Hasil Preprocessing")
+        st.code(clean)
+
+        # =================================================
+        # SUMMARY
+        # =================================================
+        st.info(
+            f"Judul diklasifikasikan sebagai **{label}** "
+            f"dengan confidence **{confidence*100:.2f}%**"
+        )
