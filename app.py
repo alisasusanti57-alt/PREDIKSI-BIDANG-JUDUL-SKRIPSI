@@ -1,158 +1,256 @@
 import streamlit as st
+import torch
+import torch.nn as nn
 import joblib
-import re
-import time
-import os
-import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
 
-from tensorflow.keras.models import load_model
 
-from Sastrawi.Stemmer.StemmerFactory import StemmerFactory
-from Sastrawi.StopWordRemover.StopWordRemoverFactory import StopWordRemoverFactory
+# ================= CONFIG =================
 
-# =====================================================
-# CONFIG
-# =====================================================
 st.set_page_config(
-    page_title="Klasifikasi Judul Skripsi",
+    page_title="Prediksi Judul Skripsi",
     page_icon="🎓",
     layout="wide"
 )
 
-# =====================================================
-# LOAD MODEL
-# =====================================================
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-MODEL_PATH = os.path.join(BASE_DIR, "model.keras")
-TFIDF_PATH = os.path.join(BASE_DIR, "tfidf.joblib")
 
-try:
-    model = load_model(MODEL_PATH)
-    tfidf = joblib.load(TFIDF_PATH)
-except Exception as e:
-    st.error(f"Gagal load model / TF-IDF:\n{e}")
-    st.stop()
+# ================= MODEL =================
 
-# =====================================================
-# NLP
-# =====================================================
-stopword = StopWordRemoverFactory().create_stop_word_remover()
-stemmer = StemmerFactory().create_stemmer()
+class ANN(nn.Module):
 
-def preprocessing(text):
-    text = str(text).lower()
-    text = re.sub(r'http\S+|www\S+', '', text)
-    text = re.sub(r'[^a-zA-Z ]', ' ', text)
-    text = re.sub(r'\s+', ' ', text).strip()
+    def __init__(self, input_dim):
 
-    text = stopword.remove(text)
-    text = stemmer.stem(text)
+        super().__init__()
 
-    return text
+        self.network = nn.Sequential(
 
-# =====================================================
-# UI
-# =====================================================
-st.title("🎓 Klasifikasi Judul Skripsi (KERAS ANN)")
-st.caption("TF-IDF + Artificial Neural Network")
+            nn.Linear(input_dim,64),
+            nn.ReLU(),
+            nn.Dropout(0.2),
 
-left, right = st.columns([1, 1])
+            nn.Linear(64,32),
+            nn.ReLU(),
+            nn.Dropout(0.2),
 
-with left:
-    judul = st.text_area("Masukkan judul skripsi", height=180)
-    btn = st.button("🚀 Prediksi")
+            nn.Linear(32,1)
 
-with right:
-    st.subheader("Hasil Prediksi")
+        )
 
-    if btn:
 
-        if judul.strip() == "":
-            st.warning("Judul tidak boleh kosong")
-            st.stop()
+    def forward(self,x):
 
-        with st.spinner("Memproses..."):
-            time.sleep(1)
+        return self.network(x)
 
-        clean = preprocessing(judul)
 
-        try:
-            X = tfidf.transform([clean]).toarray()
 
-            pred = model.predict(X, verbose=0)[0][0]
 
-            # =================================================
-            # CLASSIFICATION
-            # =================================================
-            if pred >= 0.5:
-                label = "NON STEM"
-                confidence = pred
+# ================= LOAD MODEL =================
+
+
+vectorizer = joblib.load(
+    "tfidf.pkl"
+)
+
+
+checkpoint = torch.load(
+    "ann_model.pth",
+    map_location="cpu"
+)
+
+
+model = ANN(
+    checkpoint["input_dim"]
+)
+
+
+model.load_state_dict(
+    checkpoint["model_state_dict"]
+)
+
+
+model.eval()
+
+
+
+# ================= UI =================
+
+
+st.title("🎓 Prediksi Judul Skripsi")
+
+st.write(
+    "Klasifikasi judul skripsi menjadi STEM atau NON-STEM menggunakan ANN"
+)
+
+
+
+judul = st.text_area(
+    "Masukkan Judul Skripsi",
+    height=120,
+    placeholder="Contoh: Analisis Sentimen Pengguna Mobile Banking Menggunakan Artificial Neural Network"
+)
+
+
+
+
+# ================= PREDIKSI =================
+
+
+if st.button(
+    "🚀 Prediksi",
+    use_container_width=True
+):
+
+
+    if judul.strip()=="":
+
+
+        st.warning(
+            "Masukkan judul terlebih dahulu"
+        )
+
+
+
+    else:
+
+
+        # TF-IDF
+
+        data = vectorizer.transform(
+            [judul]
+        )
+
+
+        tensor = torch.tensor(
+            data.toarray(),
+            dtype=torch.float32
+        )
+
+
+
+        # Prediksi
+
+        with torch.no_grad():
+
+            output = model(
+                tensor
+            )
+
+            prob = torch.sigmoid(
+                output
+            ).item()
+
+
+
+        hasil = (
+            "STEM"
+            if prob >= 0.5
+            else
+            "NON-STEM"
+        )
+
+
+        confidence = max(
+            prob,
+            1-prob
+        )
+
+
+
+        st.divider()
+
+
+
+        # ================= HASIL =================
+
+
+        col1,col2 = st.columns(2)
+
+
+
+        with col1:
+
+
+            st.subheader(
+                "📊 Hasil Prediksi"
+            )
+
+
+            if hasil=="STEM":
+
+                st.success(
+                    f"🧠 {hasil}"
+                )
+
             else:
-                label = "STEM"
-                confidence = 1 - pred
 
-        except Exception as e:
-            st.error(f"Error prediksi:\n{e}")
-            st.stop()
+                st.error(
+                    f"📚 {hasil}"
+                )
 
-        # =================================================
-        # OUTPUT
-        # =================================================
-        if label == "STEM":
-            st.success(f"Kategori: {label}")
-        else:
-            st.warning(f"Kategori: {label}")
 
-        st.info(f"Confidence: {confidence*100:.2f}%")
 
-        st.markdown("---")
+            st.metric(
+                "Probabilitas STEM",
+                f"{prob*100:.2f}%"
+            )
 
-        # =================================================
-        # METRIC
-        # =================================================
-        c1, c2 = st.columns(2)
 
-        c1.metric("STEM", f"{(1-pred)*100:.2f}%")
-        c2.metric("NON STEM", f"{pred*100:.2f}%")
+            st.metric(
+                "Confidence",
+                f"{confidence*100:.2f}%"
+            )
 
-        # =================================================
-        # PIE CHART
-        # =================================================
-        import plotly.express as px
 
-        fig = px.pie(
-            names=["STEM", "NON STEM"],
-            values=[(1-pred)*100, pred*100],
-            hole=0.6
-        )
+            st.progress(
+                float(prob)
+            )
 
-        st.plotly_chart(fig, use_container_width=True)
 
-        # =================================================
-        # GAUGE
-        # =================================================
-        import plotly.graph_objects as go
 
-        gauge = go.Figure(go.Indicator(
-            mode="gauge+number",
-            value=confidence * 100,
-            title={"text": "Confidence"},
-            gauge={"axis": {"range": [0, 100]}}
-        ))
 
-        st.plotly_chart(gauge, use_container_width=True)
+        # ================= GAUGE =================
 
-        # =================================================
-        # PREPROCESS
-        # =================================================
-        st.subheader("Hasil Preprocessing")
-        st.code(clean)
 
-        # =================================================
-        # SUMMARY
-        # =================================================
-        st.info(
-            f"Judul diklasifikasikan sebagai **{label}** "
-            f"dengan confidence **{confidence*100:.2f}%**"
-        )
+        with col2:
+
+
+            fig = go.Figure(
+
+                go.Indicator(
+
+                    mode="gauge+number",
+
+                    value=prob*100,
+
+                    title={
+                        "text":
+                        "Probabilitas STEM (%)"
+                    },
+
+
+                    gauge={
+
+                        "axis":{
+                            "range":
+                            [0,100]
+                        }
+
+                    }
+
+                )
+
+            )
+
+
+            fig.update_layout(
+                height=350
+            )
+
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True
+            )
